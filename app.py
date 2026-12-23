@@ -34,6 +34,43 @@ def _get_api_key() -> str:
     return key
 
 
+def _app_base_url() -> str:
+    """Try to discover the app's base URL (e.g. https://<app>.streamlit.app)."""
+    try:
+        headers = st.context.headers
+        host = headers.get("host") or headers.get("Host")
+        proto = (
+            headers.get("x-forwarded-proto")
+            or headers.get("X-Forwarded-Proto")
+            or "https"
+        )
+        if host:
+            return f"{proto}://{host}"
+    except Exception:
+        pass
+    return ""
+
+
+def _quiz_link(quiz_id: int) -> str:
+    """Build a shareable link that opens a specific quiz."""
+    base = _app_base_url()
+    suffix = f"/?quiz={quiz_id}"
+    return f"{base}{suffix}" if base else suffix
+
+
+def _render_quiz_links(owner=None):
+    """Show copyable shareable links for saved quizzes."""
+    quizzes = auth.list_quizzes()
+    if owner:
+        quizzes = [q for q in quizzes if q["owner"] == owner]
+    if not quizzes:
+        return
+    st.markdown("**Shareable quiz links** (copy and send to students):")
+    for q in quizzes:
+        st.markdown(f"**#{q['id']} — {q['title']}** ({q['level']})")
+        st.code(_quiz_link(q["id"]), language=None)
+
+
 # --- Login --------------------------------------------------------------------
 def render_login():
     st.title("📄 AI English Quiz Generator")
@@ -249,6 +286,8 @@ def render_admin_page(user):
 
     with tab_generator:
         _render_generator(user)
+        st.divider()
+        _render_quiz_links()
 
 
 # --- Instructor page ----------------------------------------------------------
@@ -307,6 +346,8 @@ def render_instructor_page(user):
 
     with tab_quiz:
         _render_generator(user)
+        st.divider()
+        _render_quiz_links(user["username"])
 
     with tab_results:
         attempts = auth.list_attempts()
@@ -335,7 +376,21 @@ def render_student_page(user):
         st.info("No quizzes yet. Wait for your instructor to publish one.")
     else:
         options = {f"#{q['id']} — {q['title']} ({q['level']})": q["id"] for q in quizzes}
-        choice = st.selectbox("Choose a quiz", list(options.keys()))
+        quiz_ids = [q["id"] for q in quizzes]
+
+        # Deep link support: ...?quiz=<id> jumps straight to that quiz.
+        requested = st.query_params.get("quiz")
+        if requested and st.session_state.get("_applied_quiz_param") != requested:
+            try:
+                requested_id = int(requested)
+            except (TypeError, ValueError):
+                requested_id = None
+            if requested_id in quiz_ids:
+                label = next(lbl for lbl, qid in options.items() if qid == requested_id)
+                st.session_state["student_quiz_select"] = label
+            st.session_state["_applied_quiz_param"] = requested
+
+        choice = st.selectbox("Choose a quiz", list(options.keys()), key="student_quiz_select")
         quiz = auth.get_quiz(options[choice])
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
