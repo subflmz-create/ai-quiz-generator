@@ -9,13 +9,16 @@ load_dotenv()
 
 # Basic page settings (must be the first Streamlit command)
 st.set_page_config(
-    page_title="AI Quiz Generator from PDF",
+    page_title="AI English Quiz Generator",
     page_icon="📄",
     layout="centered",
 )
 
-st.title("📄 AI Quiz Generator from PDF")
-st.write("Welcome! This app will turn your PDF study notes into quizzes.")
+st.title("📄 AI English Quiz Generator")
+st.write(
+    "Turn your English PDF lessons into quizzes — **Reading**, **Vocabulary** "
+    "and **Grammar** — for levels **A1–C1**."
+)
 
 # --- Stage 2: upload a PDF and extract its text -----------------------------
 st.subheader("1. Upload your study notes (PDF)")
@@ -40,41 +43,91 @@ if uploaded_file is not None:
         # Keep the text around so the quiz can be generated from it.
         st.session_state["pdf_text"] = text
 
-# --- Stage 3: generate quiz questions with DeepSeek -------------------------
+        # If the PDF changed, clear any old quiz/level from a previous file.
+        if st.session_state.get("_last_text") != text:
+            st.session_state["_last_text"] = text
+            st.session_state["quiz"] = None
+            st.session_state["detected_level"] = None
+
+# --- Stage 3: set up and generate an English lesson quiz --------------------
 pdf_text = st.session_state.get("pdf_text")
 
 if pdf_text:
-    st.subheader("2. Generate your quiz")
+    from quiz_generator import LEVELS, SECTIONS, detect_level, generate_quiz
 
-    col1, col2 = st.columns(2)
-    with col1:
-        num_questions = st.slider("Number of questions", min_value=3, max_value=15, value=5)
-    with col2:
-        difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"], index=1)
+    st.subheader("2. Set up your English quiz")
+
+    # --- CEFR level (A1-C1): auto-detect with manual override ---
+    st.markdown("**CEFR level**")
+    if st.button("Detect level 🔍"):
+        with st.spinner("Checking the level of the text..."):
+            try:
+                detected = detect_level(pdf_text)
+                st.session_state["detected_level"] = detected
+                # Bump the widget key so the selectbox jumps to the new level.
+                st.session_state["level_version"] = st.session_state.get("level_version", 0) + 1
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not detect the level: {exc}")
+
+    detected_level = st.session_state.get("detected_level")
+    if detected_level in LEVELS:
+        st.caption(f"Detected level: **{detected_level}** — you can change it below.")
+    else:
+        st.caption("Click **Detect level** to estimate it, or choose one below.")
+
+    default_level = detected_level if detected_level in LEVELS else "B1"
+    level_version = st.session_state.get("level_version", 0)
+    level = st.selectbox(
+        "Level",
+        LEVELS,
+        index=LEVELS.index(default_level),
+        key=f"level_{level_version}",
+    )
+
+    # --- Sections to include ---
+    st.markdown("**Quiz sections**")
+    selected_sections = []
+    section_cols = st.columns(len(SECTIONS))
+    for col, section in zip(section_cols, SECTIONS):
+        with col:
+            if st.checkbox(section, value=True, key=f"section_{section}"):
+                selected_sections.append(section)
+
+    questions_per_section = st.slider(
+        "Questions per section", min_value=2, max_value=10, value=3
+    )
 
     if st.button("Generate quiz ✨", type="primary"):
-        with st.spinner("Asking the AI to write your quiz..."):
-            try:
-                from quiz_generator import generate_quiz
+        if not selected_sections:
+            st.warning("Pick at least one section (Reading, Vocabulary or Grammar).")
+        else:
+            with st.spinner("Asking the AI to write your quiz..."):
+                try:
+                    quiz = generate_quiz(
+                        pdf_text, level, selected_sections, questions_per_section
+                    )
+                    st.session_state["quiz"] = quiz
+                except Exception as exc:  # show a friendly message instead of crashing
+                    st.error(f"Could not generate the quiz: {exc}")
 
-                questions = generate_quiz(pdf_text, num_questions, difficulty)
-                st.session_state["questions"] = questions
-                if not questions:
-                    st.error("The AI did not return any usable questions. Please try again.")
-            except Exception as exc:  # show a friendly message instead of crashing
-                st.error(f"Could not generate the quiz: {exc}")
-
-    questions = st.session_state.get("questions")
-    if questions:
-        st.success(f"Generated {len(questions)} question(s). Preview:")
-        for i, q in enumerate(questions, start=1):
-            st.markdown(f"**Q{i}. {q['question']}**")
-            for j, option in enumerate(q["options"]):
-                marker = "✅" if j == q["correct_index"] else "⬜"
-                st.markdown(f"{marker} {option}")
-            if q.get("explanation"):
-                st.caption(f"Explanation: {q['explanation']}")
-            st.divider()
+    quiz = st.session_state.get("quiz")
+    if quiz:
+        st.success(f"Generated a **{quiz['level']}** English quiz. Preview:")
+        for section, data in quiz["sections"].items():
+            st.markdown(f"### {section}")
+            if data.get("passage"):
+                st.write(data["passage"])
+            if not data["questions"]:
+                st.warning("No usable questions were returned for this section.")
+            for i, q in enumerate(data["questions"], start=1):
+                st.markdown(f"**Q{i}. {q['question']}**")
+                for j, option in enumerate(q["options"]):
+                    marker = "✅" if j == q["correct_index"] else "⬜"
+                    st.markdown(f"{marker} {option}")
+                if q.get("explanation"):
+                    st.caption(f"Explanation: {q['explanation']}")
+                st.divider()
 
 # --- Small setup check in the sidebar ---------------------------------------
 with st.sidebar:

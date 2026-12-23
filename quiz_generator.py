@@ -12,6 +12,12 @@ DEEPSEEK_MODEL = "deepseek-chat"
 # Keep the prompt a reasonable size so we don't send the whole book at once.
 MAX_TEXT_CHARS = 12000
 
+# CEFR levels the app supports.
+LEVELS = ["A1", "A2", "B1", "B2", "C1"]
+
+# Quiz sections for the English lessons.
+SECTIONS = ["Reading", "Vocabulary", "Grammar"]
+
 
 def _get_api_key() -> str:
     """Find the DeepSeek API key.
@@ -41,54 +47,8 @@ def _get_client() -> OpenAI:
     return OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
 
 
-def generate_quiz(text: str, num_questions: int = 5, difficulty: str = "Medium"):
-    """Generate multiple-choice questions from the given study text.
-
-    Returns a list of questions, each shaped like:
-        {
-            "question": "...",
-            "options": ["...", "...", "...", "..."],
-            "correct_index": 0,
-            "explanation": "..."
-        }
-    """
-    if not text.strip():
-        return []
-
-    client = _get_client()
-
-    system_prompt = (
-        "You are a helpful teacher that writes multiple-choice quiz questions "
-        "based ONLY on the study text the user provides. "
-        "Always reply with valid JSON only, no extra words."
-    )
-
-    user_prompt = f"""
-Create {num_questions} multiple-choice questions of {difficulty} difficulty from the study text below.
-
-Rules:
-- Each question must have exactly 4 answer options.
-- Exactly one option is correct.
-- "correct_index" is the 0-based index of the correct option.
-- Add a short "explanation" for why the correct answer is right.
-- Return JSON in exactly this shape:
-{{
-  "questions": [
-    {{
-      "question": "string",
-      "options": ["string", "string", "string", "string"],
-      "correct_index": 0,
-      "explanation": "string"
-    }}
-  ]
-}}
-
-Study text:
-\"\"\"
-{text[:MAX_TEXT_CHARS]}
-\"\"\"
-"""
-
+def _chat_json(client: OpenAI, system_prompt: str, user_prompt: str) -> dict:
+    """Call DeepSeek and parse its JSON-object reply."""
     response = client.chat.completions.create(
         model=DEEPSEEK_MODEL,
         messages=[
@@ -98,14 +58,14 @@ Study text:
         response_format={"type": "json_object"},
         temperature=0.7,
     )
-
     raw = response.choices[0].message.content or "{}"
-    data = json.loads(raw)
-    questions = data.get("questions", [])
+    return json.loads(raw)
 
-    # Keep only well-formed questions so the UI never crashes later.
+
+def _parse_questions(data: dict) -> list:
+    """Return only well-formed multiple-choice questions so the UI never crashes."""
     valid = []
-    for q in questions:
+    for q in data.get("questions", []):
         options = q.get("options", [])
         correct = q.get("correct_index")
         if (
@@ -118,10 +78,131 @@ Study text:
             valid.append(
                 {
                     "question": q["question"],
-                    "options": options,
+                    "options": [str(o) for o in options],
                     "correct_index": correct,
                     "explanation": q.get("explanation", ""),
                 }
             )
-
     return valid
+
+
+def detect_level(text: str) -> str:
+    """Estimate the CEFR level (A1-C1) of the given English text."""
+    if not text.strip():
+        return "B1"
+
+    client = _get_client()
+    system_prompt = (
+        "You are an English language teaching expert. Estimate the CEFR level "
+        "(A1, A2, B1, B2 or C1) of the text the user provides. "
+        "Reply with valid JSON only, no extra words."
+    )
+    user_prompt = f"""
+Estimate the CEFR level of this English text.
+Return JSON in exactly this shape: {{"level": "B1"}}
+
+Text:
+\"\"\"
+{text[:MAX_TEXT_CHARS]}
+\"\"\"
+"""
+    data = _chat_json(client, system_prompt, user_prompt)
+    level = str(data.get("level", "")).strip().upper()
+    return level if level in LEVELS else "B1"
+
+
+def _generate_section(
+    client: OpenAI, section: str, text: str, level: str, num_questions: int
+) -> dict:
+    """Generate one quiz section (Reading, Vocabulary or Grammar)."""
+    if section == "Reading":
+        task = (
+            "Write a short reading passage (3-6 sentences) at the target CEFR level, "
+            'then write comprehension questions about it. Put the passage in a "passage" key.'
+        )
+    elif section == "Vocabulary":
+        task = (
+            "Write vocabulary questions about words/phrases that appear in the text "
+            "(meaning, synonyms, or usage in context)."
+        )
+    else:  # Grammar
+        task = (
+            "Write grammar questions based on the grammar patterns in the text "
+            "(choose the correct form, verb tense, prepositions, etc.)."
+        )
+
+    system_prompt = (
+        "You are an English language teacher writing a quiz for students. "
+        "Always reply with valid JSON only, no extra words."
+    )
+    user_prompt = f"""
+Create {num_questions} multiple-choice questions for the "{section}" section of an English quiz.
+Target CEFR level: {level}.
+{task}
+
+Rules:
+- Each question must have exactly 4 answer options.
+- Exactly one option is correct.
+- "correct_index" is the 0-based index of the correct option.
+- Add a short "explanation" for why the correct answer is right.
+- Use English suitable for level {level}.
+- Return JSON in exactly this shape:
+{{
+  "passage": "string (only for Reading; otherwise empty)",
+  "questions": [
+    {{
+      "question": "string",
+      "options": ["string", "string", "string", "string"],
+      "correct_index": 0,
+      "explanation": "string"
+    }}
+  ]
+}}
+
+Source text:
+\"\"\"
+{text[:MAX_TEXT_CHARS]}
+\"\"\"
+"""
+    data = _chat_json(client, system_prompt, user_prompt)
+    return {
+        "passage": str(data.get("passage", "") or "").strip(),
+        "questions": _parse_questions(data),
+    }
+
+
+def generate_quiz(
+    text: str,
+    level: str = "B1",
+    sections=None,
+    questions_per_section: int = 3,
+):
+    """Generate an English quiz split into Reading, Vocabulary and Grammar.
+
+    Returns a dict shaped like:
+        {
+            "level": "B1",
+            "sections": {
+                "Reading": {"passage": "...", "questions": [...]},
+                "Vocabulary": {"passage": "", "questions": [...]},
+                "Grammar": {"passage": "", "questions": [...]},
+            }
+        }
+    Each question is: {question, options[4], correct_index, explanation}.
+    """
+    if not text.strip():
+        return {"level": level, "sections": {}}
+
+    if sections is None:
+        sections = SECTIONS
+    sections = [s for s in sections if s in SECTIONS]
+    if level not in LEVELS:
+        level = "B1"
+
+    client = _get_client()
+    result = {"level": level, "sections": {}}
+    for section in sections:
+        result["sections"][section] = _generate_section(
+            client, section, text, level, questions_per_section
+        )
+    return result
