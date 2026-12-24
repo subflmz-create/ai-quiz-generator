@@ -49,11 +49,12 @@ def _parse_deadline(text):
     return None
 
 
-def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
+def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
     """Inject browser-side guards (block copy / detect tab switching).
 
     Runs JS inside a zero-height components iframe that reaches into the parent
     Streamlit document (same-origin) to block copying and detect tab switches.
+    If a student switches tabs more than 2 times, the quiz is auto-submitted.
     """
     import streamlit.components.v1 as components
 
@@ -64,7 +65,15 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
   var doc = win.document;
   var DISABLE_COPY = __DISABLE_COPY__;
   var DISABLE_TAB = __DISABLE_TAB__;
+  var QUIZ_ID = "__QUIZ_ID__";
   try {
+    // Reset counters when the student opens a different quiz.
+    if (win.__quizGuardQuizId !== QUIZ_ID) {
+      win.__quizGuardQuizId = QUIZ_ID;
+      win.__quizTabSwitchCount = 0;
+      win.__quizAutoSubmitted = false;
+    }
+
     var blockEvents = ['copy','cut','contextmenu','selectstart','dragstart'];
     if (win.__quizCopyHandler) {
       blockEvents.forEach(function(ev) { doc.removeEventListener(ev, win.__quizCopyHandler, true); });
@@ -84,6 +93,14 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
       win.__quizTabHandler = null;
     }
     var warn = doc.getElementById('quiz-tab-warning');
+    function findSubmitButton() {
+      var buttons = doc.querySelectorAll('button');
+      for (var i = 0; i < buttons.length; i++) {
+        var txt = (buttons[i].innerText || buttons[i].textContent || '');
+        if (txt.indexOf('Submit answers') !== -1) { return buttons[i]; }
+      }
+      return null;
+    }
     if (DISABLE_TAB) {
       if (!warn) {
         var el = doc.createElement('div');
@@ -98,7 +115,18 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
           try { win.sessionStorage.setItem('quiz_tab_switches', win.__quizTabSwitchCount); } catch (e) {}
         } else {
           var w = doc.getElementById('quiz-tab-warning');
-          if (w) w.style.display = 'block';
+          if (win.__quizTabSwitchCount > 2 && !win.__quizAutoSubmitted) {
+            win.__quizAutoSubmitted = true;
+            if (w) {
+              w.textContent = 'Too many tab switches - your quiz is being submitted automatically.';
+              w.style.display = 'block';
+            }
+            var btn = findSubmitButton();
+            if (btn) { setTimeout(function() { btn.click(); }, 300); }
+          } else if (w) {
+            w.textContent = 'Tab switching is disabled for this quiz. Please stay on this tab.';
+            w.style.display = 'block';
+          }
         }
       };
       doc.addEventListener('visibilitychange', win.__quizTabHandler);
@@ -111,6 +139,7 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
 """
     js = js.replace("__DISABLE_COPY__", "true" if disable_copy else "false")
     js = js.replace("__DISABLE_TAB__", "true" if disable_tab else "false")
+    js = js.replace("__QUIZ_ID__", str(quiz_id) if quiz_id is not None else "")
     components.html(js, height=0)
 
 
@@ -666,12 +695,13 @@ def render_student_page(user):
             "If you don't have a link, ask your instructor."
         )
     else:
-        _set_quiz_guards(True, bool(quiz.get("tab_switch_disable")))
+        _set_quiz_guards(True, bool(quiz.get("tab_switch_disable")), quiz["id"])
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
         if quiz.get("tab_switch_disable"):
             st.warning(
-                "🔒 Tab switching is disabled for this quiz, and copying text is blocked."
+                "🔒 Tab switching is disabled for this quiz. Switching tabs more "
+                "than 2 times will auto-submit your quiz. Copying text is blocked."
             )
         else:
             st.caption("🔒 Copying text is disabled for this quiz.")
@@ -683,10 +713,11 @@ def render_student_page(user):
             st.session_state[start_key] = datetime.now()
         if time_limit:
             elapsed = (datetime.now() - st.session_state[start_key]).total_seconds()
-            remaining = max(0, int(time_limit * 60 - elapsed))
+            remaining_seconds = max(0, int(time_limit * 60 - elapsed))
+            remaining_minutes = (remaining_seconds + 59) // 60
             st.info(
                 f"⏱️ Time limit: **{time_limit} min** · "
-                f"Remaining: ~**{remaining // 60}m {remaining % 60}s**"
+                f"Time remaining: **{remaining_minutes} min**"
             )
         if quiz.get("deadline"):
             st.caption(f"⏰ Deadline: {quiz['deadline']}")
