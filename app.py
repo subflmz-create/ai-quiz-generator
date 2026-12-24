@@ -21,7 +21,9 @@ auth.init_db()
 auth.ensure_admin()
 
 LEVELS = ["A1", "A2", "B1", "B2", "C1"]
-SECTIONS = ["Reading", "Vocabulary", "Grammar"]
+# Order: Vocabulary -> Grammar -> Reading -> Writing (optional).
+SECTIONS = ["Vocabulary", "Grammar", "Reading", "Writing"]
+OPTIONAL_SECTIONS = {"Writing"}
 
 
 def _get_api_key() -> str:
@@ -192,8 +194,13 @@ def _render_generator(user):
     cols = st.columns(len(SECTIONS))
     for col, section in zip(cols, SECTIONS):
         with col:
-            if st.checkbox(section, value=True, key=f"gen_section_{section}"):
+            default_on = section not in OPTIONAL_SECTIONS
+            if st.checkbox(section, value=default_on, key=f"gen_section_{section}"):
                 selected_sections.append(section)
+    st.caption(
+        "Writing is optional and is graded by DeepSeek "
+        "(lenient for A1–B2, strict for C1)."
+    )
 
     questions_per_section = st.slider(
         "Questions per section", min_value=2, max_value=10, value=3
@@ -202,7 +209,7 @@ def _render_generator(user):
 
     if st.button("Generate & save quiz ✨", type="primary"):
         if not selected_sections:
-            st.warning("Pick at least one section (Reading, Vocabulary or Grammar).")
+            st.warning("Pick at least one section.")
             return
         with st.spinner("Asking the AI to write your quiz..."):
             try:
@@ -223,13 +230,17 @@ def _render_quiz_preview(quiz):
         st.markdown(f"### {section}")
         if data.get("passage"):
             st.write(data["passage"])
-        for i, q in enumerate(data["questions"], start=1):
+        for i, q in enumerate(data.get("questions", []), start=1):
             st.markdown(f"**Q{i}. {q['question']}**")
             for j, option in enumerate(q["options"]):
                 marker = "✅" if j == q["correct_index"] else "⬜"
                 st.markdown(f"{marker} {option}")
             if q.get("explanation"):
                 st.caption(f"Explanation: {q['explanation']}")
+            st.divider()
+        for i, prompt in enumerate(data.get("prompts", []), start=1):
+            st.markdown(f"**Writing task {i}:** {prompt}")
+            st.caption("Graded by DeepSeek when the student submits.")
             st.divider()
 
 
@@ -395,42 +406,88 @@ def render_student_page(user):
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
 
+        from quiz_generator import grade_writing
+
         data = quiz["data"]
-        answers = {}
+        mcq_answers = {}
+        writing_answers = {}
+
         with st.form(f"quiz_form_{quiz['id']}"):
             for section, sdata in data["sections"].items():
                 st.markdown(f"#### {section}")
                 if sdata.get("passage"):
                     st.info(sdata["passage"])
-                for i, q in enumerate(sdata["questions"]):
+                for i, q in enumerate(sdata.get("questions", [])):
                     st.markdown(f"**Q{i + 1}. {q['question']}**")
-                    answers[f"{section}:{i}"] = st.radio(
+                    mcq_answers[f"{section}:{i}"] = st.radio(
                         "Choose one:",
                         q["options"],
                         index=None,
                         key=f"ans_{quiz['id']}_{section}_{i}",
                         label_visibility="collapsed",
                     )
+                for i, prompt in enumerate(sdata.get("prompts", [])):
+                    st.markdown(f"**Writing task {i + 1}:** {prompt}")
+                    writing_answers[f"{section}:{i}"] = st.text_area(
+                        "Your answer",
+                        key=f"write_{quiz['id']}_{section}_{i}",
+                        height=160,
+                    )
             submitted = st.form_submit_button("Submit answers", type="primary")
 
         if submitted:
-            total = 0
-            score = 0
-            feedback = []
+            # --- Multiple-choice grading ---
+            mcq_total = 0
+            mcq_score = 0
+            mcq_feedback = []
             for section, sdata in data["sections"].items():
-                for i, q in enumerate(sdata["questions"]):
-                    total += 1
-                    chosen_text = answers.get(f"{section}:{i}")
+                for i, q in enumerate(sdata.get("questions", [])):
+                    mcq_total += 1
+                    chosen_text = mcq_answers.get(f"{section}:{i}")
                     is_correct = chosen_text == q["options"][q["correct_index"]]
                     if is_correct:
-                        score += 1
-                    feedback.append((section, i, q, chosen_text, is_correct))
+                        mcq_score += 1
+                    mcq_feedback.append((section, i, q, chosen_text, is_correct))
+
+            # --- Writing graded by DeepSeek (lenient for A1-B2, strict for C1) ---
+            writing_results = []
+            pass_mark = 7 if quiz["level"] == "C1" else 5
+            for section, sdata in data["sections"].items():
+                for i, prompt in enumerate(sdata.get("prompts", [])):
+                    answer_text = writing_answers.get(f"{section}:{i}") or ""
+                    try:
+                        grade = grade_writing(prompt, answer_text, quiz["level"])
+                    except Exception as exc:
+                        grade = {"score": 0, "feedback": f"Could not grade: {exc}"}
+                    writing_results.append(
+                        {
+                            "section": section,
+                            "i": i,
+                            "prompt": prompt,
+                            "answer": answer_text,
+                            "grade": grade,
+                            "passed": grade["score"] >= pass_mark,
+                        }
+                    )
+
+            total = mcq_total + len(writing_results)
+            score = mcq_score + sum(1 for r in writing_results if r["passed"])
             auth.save_attempt(
-                quiz["id"], user["username"], answers, score, total
+                quiz["id"],
+                user["username"],
+                {"mcq": mcq_answers, "writing": writing_answers},
+                score,
+                total,
             )
-            st.success(f"Score: **{score}/{total}**")
+
+            summary = f"Multiple-choice: **{mcq_score}/{mcq_total}**"
+            if writing_results:
+                wsum = sum(r["grade"]["score"] for r in writing_results)
+                summary += f" · Writing: **{wsum}/{10 * len(writing_results)}**"
+            st.success(summary)
+
             st.markdown("### Review your answers (correct answers revealed)")
-            for section, i, q, chosen_text, is_correct in feedback:
+            for section, i, q, chosen_text, is_correct in mcq_feedback:
                 st.markdown(f"**{section} · Q{i + 1}. {q['question']}**")
                 if chosen_text is None:
                     st.error("You did not answer this question.")
@@ -441,6 +498,16 @@ def render_student_page(user):
                 st.info(f"Correct answer: **{q['options'][q['correct_index']]}**")
                 if q.get("explanation"):
                     st.caption(f"Why: {q['explanation']}")
+                st.divider()
+
+            for r in writing_results:
+                st.markdown(
+                    f"**{r['section']} · Writing task {r['i'] + 1}:** {r['prompt']}"
+                )
+                st.caption(f"Your answer: {r['answer'] or '(blank)'}")
+                st.info(f"DeepSeek score: **{r['grade']['score']}/10**")
+                if r["grade"]["feedback"]:
+                    st.success(f"Feedback: {r['grade']['feedback']}")
                 st.divider()
 
     attempts = auth.list_attempts(student=user["username"])

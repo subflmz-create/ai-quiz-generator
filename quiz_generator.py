@@ -15,8 +15,9 @@ MAX_TEXT_CHARS = 12000
 # CEFR levels the app supports.
 LEVELS = ["A1", "A2", "B1", "B2", "C1"]
 
-# Quiz sections for the English lessons.
-SECTIONS = ["Reading", "Vocabulary", "Grammar"]
+# Quiz sections in display/generation order.
+# "Writing" is optional (instructors choose whether to include it).
+SECTIONS = ["Vocabulary", "Grammar", "Reading", "Writing"]
 
 
 def _get_api_key() -> str:
@@ -114,7 +115,9 @@ Text:
 def _generate_section(
     client: OpenAI, section: str, text: str, level: str, num_questions: int
 ) -> dict:
-    """Generate one quiz section (Reading, Vocabulary or Grammar)."""
+    """Generate one quiz section (Vocabulary, Grammar, Reading or Writing)."""
+    if section == "Writing":
+        return _generate_writing(client, text, level)
     if section == "Reading":
         task = (
             "Write a short reading passage (3-6 sentences) at the target CEFR level, "
@@ -169,6 +172,82 @@ Source text:
         "passage": str(data.get("passage", "") or "").strip(),
         "questions": _parse_questions(data),
     }
+
+
+def _generate_writing(client: OpenAI, text: str, level: str) -> dict:
+    """Generate one short writing task for the optional Writing section."""
+    system_prompt = (
+        "You are an English language teacher writing a short writing task for "
+        "students. Always reply with valid JSON only, no extra words."
+    )
+    user_prompt = f"""
+Create 1 short writing task for an English learner at CEFR level {level},
+based on the source text below.
+Return JSON in exactly this shape:
+{{"prompts": ["string"]}}
+
+Source text:
+\"\"\"
+{text[:MAX_TEXT_CHARS]}
+\"\"\"
+"""
+    data = _chat_json(client, system_prompt, user_prompt)
+    prompts = data.get("prompts", [])
+    if isinstance(prompts, str):
+        prompts = [prompts]
+    prompts = [str(p).strip() for p in prompts if str(p).strip()]
+    return {"passage": "", "prompts": prompts[:1]}
+
+
+def grade_writing(prompt: str, answer: str, level: str) -> dict:
+    """Grade a student's written answer with DeepSeek.
+
+    Grading is encouraging/lenient for A1-B2 and strict for C1.
+    Returns {"score": 0-10, "feedback": str}.
+    """
+    client = _get_client()
+    if level == "C1":
+        leniency = (
+            "Be STRICT and demanding. Hold a high C1 standard for grammar, "
+            "vocabulary range, coherence and accuracy."
+        )
+    else:
+        leniency = (
+            "Be encouraging and LENIENT. Focus on whether the student got their "
+            "message across. Do not heavily penalise small grammar, spelling or "
+            "punctuation mistakes, and give generous partial credit."
+        )
+
+    system_prompt = (
+        "You are an English teacher grading a student's writing. "
+        "Always reply with valid JSON only, no extra words."
+    )
+    user_prompt = f"""
+Grade the student's writing answer below.
+Target CEFR level: {level}.
+{leniency}
+
+Return JSON in exactly this shape:
+{{"score": 0, "feedback": "short, helpful, friendly advice"}}
+"score" must be an integer from 0 to 10.
+
+Writing prompt:
+\"\"\"
+{prompt}
+\"\"\"
+
+Student's answer:
+\"\"\"
+{answer[:4000]}
+\"\"\"
+"""
+    data = _chat_json(client, system_prompt, user_prompt)
+    try:
+        score = int(round(float(data.get("score", 0))))
+    except (TypeError, ValueError):
+        score = 0
+    score = max(0, min(10, score))
+    return {"score": score, "feedback": str(data.get("feedback", "")).strip()}
 
 
 def generate_quiz(
