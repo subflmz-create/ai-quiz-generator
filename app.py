@@ -501,6 +501,22 @@ def _parse_question_bank_csv(file_bytes, default_section=None, level=None):
     return sections, valid, skipped
 
 
+def _render_question_bank_preview(sections):
+    """Render every uploaded bank question (with answers) for the instructor."""
+    total = sum(len(v) for v in sections.values())
+    with st.expander(f"Preview all uploaded questions ({total})", expanded=False):
+        for section, qlist in sections.items():
+            st.markdown(f"#### {section} — {len(qlist)} question(s)")
+            for i, q in enumerate(qlist, start=1):
+                st.markdown(f"**Q{i}. {q['question']}**")
+                for j, option in enumerate(q["options"]):
+                    marker = "✅" if j == q["correct_index"] else "⬜"
+                    st.markdown(f"{marker} {option}")
+                if q.get("explanation"):
+                    st.caption(f"Explanation: {q['explanation']}")
+                st.divider()
+
+
 def _render_question_bank(user):
     """Instructor/admin UI to build a quiz from an uploaded question bank."""
     st.markdown(
@@ -581,6 +597,8 @@ def _render_question_bank(user):
             + ", ".join(small)
             + " (students will get all questions in those sections)."
         )
+
+    _render_question_bank_preview(sections)
 
     if st.button("Create quiz from bank", type="primary"):
         if not title.strip():
@@ -744,6 +762,14 @@ def _render_generator(user):
     questions_per_section = st.slider(
         "Questions per section", min_value=2, max_value=10, value=3
     )
+    questions_per_student = st.number_input(
+        "Questions per student (0 = all generated questions)",
+        min_value=0,
+        max_value=100,
+        value=0,
+        step=1,
+        key="gen_questions_per_student",
+    )
     title = st.text_input("Quiz title", value=uploaded.name.rsplit(".", 1)[0])
 
     tl_col1, tl_col2 = st.columns(2)
@@ -779,6 +805,9 @@ def _render_generator(user):
         with st.spinner("Asking the AI to write your quiz..."):
             try:
                 quiz = generate_quiz(text, level, selected_sections, questions_per_section)
+                if questions_per_student and questions_per_student > 0:
+                    for sec_data in quiz["sections"].values():
+                        sec_data["questions_per_student"] = int(questions_per_student)
                 quiz_id = auth.save_quiz(
                     title,
                     user["username"],
