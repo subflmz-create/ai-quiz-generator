@@ -378,11 +378,20 @@ def _render_quiz_editor(user, show_all=False):
         value=bool(quiz.get("tab_switch_disable")),
         key=f"edit_tab_disable_{quiz['id']}",
     )
+    enabled_key = f"edit_enabled_{quiz['id']}"
+
+    def _apply_enabled():
+        auth.update_quiz(
+            quiz["id"], enabled=bool(st.session_state.get(enabled_key, True))
+        )
+
     new_enabled = st.checkbox(
         "Quiz enabled for students",
         value=bool(quiz.get("enabled", True)),
-        key=f"edit_enabled_{quiz['id']}",
+        key=enabled_key,
+        on_change=_apply_enabled,
     )
+    st.caption("Changes to this checkbox are saved immediately.")
 
     to_remove = st.multiselect(
         "Remove sections (optional)", list(sections.keys()), key=f"edit_remove_{quiz['id']}"
@@ -1210,6 +1219,13 @@ def render_student_page(user):
             submitted = st.form_submit_button("Submit answers", type="primary")
 
         if submitted:
+            fresh_quiz = auth.get_quiz(quiz["id"])
+            if not fresh_quiz or not fresh_quiz.get("enabled", True):
+                st.error(
+                    "🔴 This quiz has been disabled by your instructor. "
+                    "Your answers were not submitted."
+                )
+                return
             if time_limit:
                 elapsed = (
                     datetime.now() - st.session_state[start_key]
