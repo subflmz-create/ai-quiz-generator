@@ -276,6 +276,27 @@ def delete_quiz(quiz_id: int) -> None:
         conn.commit()
 
 
+def update_quiz(quiz_id: int, title=None, level=None, data=None) -> None:
+    """Update any of a quiz's title, level or content."""
+    fields = []
+    params = []
+    if title is not None:
+        fields.append("title = ?")
+        params.append(title.strip() or "Untitled quiz")
+    if level is not None:
+        fields.append("level = ?")
+        params.append(level)
+    if data is not None:
+        fields.append("data = ?")
+        params.append(json.dumps(data))
+    if not fields:
+        return
+    params.append(quiz_id)
+    with _connect() as conn:
+        conn.execute(f"UPDATE quizzes SET {', '.join(fields)} WHERE id = ?", params)
+        conn.commit()
+
+
 # --- quiz attempts -----------------------------------------------------------
 
 def save_attempt(quiz_id: int, student: str, answers: dict, score: int, total: int) -> None:

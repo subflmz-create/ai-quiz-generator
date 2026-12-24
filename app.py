@@ -73,6 +73,78 @@ def _render_quiz_links(owner=None):
         st.code(_quiz_link(q["id"]), language=None)
 
 
+def _render_quiz_editor(user, show_all=False):
+    """Let an instructor/admin edit a saved quiz and add missing sections."""
+    from quiz_generator import generate_section
+
+    quizzes = auth.list_quizzes()
+    if not show_all:
+        quizzes = [q for q in quizzes if q["owner"] == user["username"]]
+    if not quizzes:
+        st.info("No quizzes to edit yet.")
+        return
+
+    options = {f"#{q['id']} — {q['title']} ({q['level']})": q["id"] for q in quizzes}
+    choice = st.selectbox("Quiz to edit", list(options.keys()), key="edit_quiz_select")
+    quiz = auth.get_quiz(options[choice])
+    data = quiz["data"]
+    sections = data.get("sections", {})
+
+    st.markdown(
+        f"**Sections currently in this quiz:** {', '.join(sections.keys()) or '(none)'}"
+    )
+
+    new_title = st.text_input(
+        "Title", value=quiz["title"], key=f"edit_title_{quiz['id']}"
+    )
+    new_level = st.selectbox(
+        "Level",
+        LEVELS,
+        index=LEVELS.index(quiz["level"]) if quiz["level"] in LEVELS else 2,
+        key=f"edit_level_{quiz['id']}",
+    )
+
+    to_remove = st.multiselect(
+        "Remove sections (optional)", list(sections.keys()), key=f"edit_remove_{quiz['id']}"
+    )
+
+    missing = [s for s in SECTIONS if s not in sections]
+    if missing:
+        to_add = st.multiselect(
+            "Add sections with AI (optional)", missing, key=f"edit_add_{quiz['id']}"
+        )
+        per_section = st.slider(
+            "Questions per added section",
+            min_value=2,
+            max_value=10,
+            value=3,
+            key=f"edit_add_count_{quiz['id']}",
+        )
+    else:
+        to_add = []
+        per_section = 3
+        st.caption("This quiz already has every section.")
+
+    if st.button("Save changes", type="primary", key=f"edit_save_{quiz['id']}"):
+        for s in to_remove:
+            sections.pop(s, None)
+        for s in to_add:
+            with st.spinner(f"Generating the {s} section..."):
+                try:
+                    sections[s] = generate_section(
+                        {"level": new_level, "sections": sections},
+                        s,
+                        new_level,
+                        per_section,
+                    )
+                except Exception as exc:
+                    st.error(f"Could not generate the {s} section: {exc}")
+        data["sections"] = {s: sections[s] for s in SECTIONS if s in sections}
+        auth.update_quiz(quiz["id"], title=new_title, level=new_level, data=data)
+        st.success("Quiz updated ✅")
+        st.rerun()
+
+
 # --- Login --------------------------------------------------------------------
 def render_login():
     st.title("📄 AI English Quiz Generator")
@@ -247,8 +319,8 @@ def _render_quiz_preview(quiz):
 # --- Admin page ---------------------------------------------------------------
 def render_admin_page(user):
     st.title("🛠️ Admin panel")
-    tab_instructor, tab_users, tab_generator = st.tabs(
-        ["Create instructor", "Manage users", "Create quiz"]
+    tab_instructor, tab_users, tab_generator, tab_edit = st.tabs(
+        ["Create instructor", "Manage users", "Create quiz", "Edit quiz"]
     )
 
     with tab_instructor:
@@ -300,12 +372,15 @@ def render_admin_page(user):
         st.divider()
         _render_quiz_links()
 
+    with tab_edit:
+        _render_quiz_editor(user, show_all=True)
+
 
 # --- Instructor page ----------------------------------------------------------
 def render_instructor_page(user):
     st.title("👩‍🏫 Instructor panel")
-    tab_students, tab_quiz, tab_results = st.tabs(
-        ["Student accounts", "Create quiz", "Results"]
+    tab_students, tab_quiz, tab_edit, tab_results = st.tabs(
+        ["Student accounts", "Create quiz", "Edit quiz", "Results"]
     )
 
     with tab_students:
@@ -359,6 +434,9 @@ def render_instructor_page(user):
         _render_generator(user)
         st.divider()
         _render_quiz_links(user["username"])
+
+    with tab_edit:
+        _render_quiz_editor(user)
 
     with tab_results:
         attempts = auth.list_attempts()

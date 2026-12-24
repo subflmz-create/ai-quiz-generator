@@ -285,3 +285,34 @@ def generate_quiz(
             client, section, text, level, questions_per_section
         )
     return result
+
+
+def quiz_to_context(quiz: dict) -> str:
+    """Flatten a saved quiz's content into plain text for generating new sections."""
+    parts = []
+    for data in quiz.get("sections", {}).values():
+        if data.get("passage"):
+            parts.append(data["passage"])
+        for q in data.get("questions", []):
+            parts.append(q.get("question", ""))
+            for option in q.get("options", []):
+                parts.append(str(option))
+            if q.get("explanation"):
+                parts.append(q["explanation"])
+        for prompt in data.get("prompts", []):
+            parts.append(str(prompt))
+    return "\n".join(p for p in parts if p)[:MAX_TEXT_CHARS]
+
+
+def generate_section(
+    quiz: dict, section: str, level: str = None, num_questions: int = 3
+) -> dict:
+    """Generate one new section for an existing quiz using its content as context."""
+    if section not in SECTIONS:
+        raise ValueError(f"Unknown section: {section}")
+    level = level or quiz.get("level", "B1")
+    if level not in LEVELS:
+        level = "B1"
+    context = quiz_to_context(quiz).strip() or "General English lesson material."
+    client = _get_client()
+    return _generate_section(client, section, context, level, num_questions)
