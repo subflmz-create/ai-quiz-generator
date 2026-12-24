@@ -203,12 +203,14 @@ def render_sidebar(user):
             st.session_state.pop("user", None)
             st.rerun()
         st.divider()
-        st.subheader("Setup check")
-        key = _get_api_key()
-        if key and key != "PASTE_YOUR_KEY_HERE":
-            st.success("DeepSeek API key found ✅")
-        else:
-            st.warning("No API key found. Add DEEPSEEK_API_KEY to .env or Secrets.")
+        # Only show the setup check to admins.
+        if user["role"] == "admin":
+            st.subheader("Setup check")
+            key = _get_api_key()
+            if key and key != "PASTE_YOUR_KEY_HERE":
+                st.success("DeepSeek API key found ✅")
+            else:
+                st.warning("No API key found. Add DEEPSEEK_API_KEY to .env or Secrets.")
 
 
 # --- Shared quiz generator (instructors + admins) -----------------------------
