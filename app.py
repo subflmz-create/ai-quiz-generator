@@ -460,27 +460,23 @@ def render_instructor_page(user):
 # --- Student page (interactive quiz) -----------------------------------------
 def render_student_page(user):
     st.title("🎓 Take a quiz")
-    quizzes = auth.list_quizzes()
-    if not quizzes:
-        st.info("No quizzes yet. Wait for your instructor to publish one.")
+
+    # Students can only open a quiz through the link their instructor shared
+    # (e.g. ...?quiz=3). There is no public list of quizzes to browse.
+    requested = st.query_params.get("quiz")
+    quiz = None
+    if requested:
+        try:
+            quiz = auth.get_quiz(int(requested))
+        except (TypeError, ValueError):
+            quiz = None
+
+    if quiz is None:
+        st.info(
+            "Please open the quiz link your instructor shared with you. "
+            "If you don't have a link, ask your instructor."
+        )
     else:
-        options = {f"#{q['id']} — {q['title']} ({q['level']})": q["id"] for q in quizzes}
-        quiz_ids = [q["id"] for q in quizzes]
-
-        # Deep link support: ...?quiz=<id> jumps straight to that quiz.
-        requested = st.query_params.get("quiz")
-        if requested and st.session_state.get("_applied_quiz_param") != requested:
-            try:
-                requested_id = int(requested)
-            except (TypeError, ValueError):
-                requested_id = None
-            if requested_id in quiz_ids:
-                label = next(lbl for lbl, qid in options.items() if qid == requested_id)
-                st.session_state["student_quiz_select"] = label
-            st.session_state["_applied_quiz_param"] = requested
-
-        choice = st.selectbox("Choose a quiz", list(options.keys()), key="student_quiz_select")
-        quiz = auth.get_quiz(options[choice])
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
 
