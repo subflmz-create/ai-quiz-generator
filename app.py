@@ -49,6 +49,71 @@ def _parse_deadline(text):
     return None
 
 
+def _set_quiz_guards(disable_copy: bool, disable_tab: bool):
+    """Inject browser-side guards (block copy / detect tab switching).
+
+    Runs JS inside a zero-height components iframe that reaches into the parent
+    Streamlit document (same-origin) to block copying and detect tab switches.
+    """
+    import streamlit.components.v1 as components
+
+    js = """
+<script>
+(function() {
+  var win = window.parent;
+  var doc = win.document;
+  var DISABLE_COPY = __DISABLE_COPY__;
+  var DISABLE_TAB = __DISABLE_TAB__;
+  try {
+    var blockEvents = ['copy','cut','contextmenu','selectstart','dragstart'];
+    if (win.__quizCopyHandler) {
+      blockEvents.forEach(function(ev) { doc.removeEventListener(ev, win.__quizCopyHandler, true); });
+    }
+    if (DISABLE_COPY) {
+      win.__quizCopyHandler = function(e) { e.preventDefault(); return false; };
+      blockEvents.forEach(function(ev) { doc.addEventListener(ev, win.__quizCopyHandler, true); });
+      doc.body.style.userSelect = 'none';
+      doc.body.style.webkitUserSelect = 'none';
+    } else {
+      doc.body.style.userSelect = 'auto';
+      doc.body.style.webkitUserSelect = 'auto';
+    }
+
+    if (win.__quizTabHandler) {
+      doc.removeEventListener('visibilitychange', win.__quizTabHandler);
+      win.__quizTabHandler = null;
+    }
+    var warn = doc.getElementById('quiz-tab-warning');
+    if (DISABLE_TAB) {
+      if (!warn) {
+        var el = doc.createElement('div');
+        el.id = 'quiz-tab-warning';
+        el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#b91c1c;color:#fff;padding:10px;text-align:center;font-family:sans-serif;display:none;';
+        el.textContent = 'Tab switching is disabled for this quiz. Please stay on this tab.';
+        doc.body.appendChild(el);
+      }
+      win.__quizTabHandler = function() {
+        if (doc.hidden) {
+          win.__quizTabSwitchCount = (win.__quizTabSwitchCount || 0) + 1;
+          try { win.sessionStorage.setItem('quiz_tab_switches', win.__quizTabSwitchCount); } catch (e) {}
+        } else {
+          var w = doc.getElementById('quiz-tab-warning');
+          if (w) w.style.display = 'block';
+        }
+      };
+      doc.addEventListener('visibilitychange', win.__quizTabHandler);
+    } else if (warn) {
+      warn.style.display = 'none';
+    }
+  } catch (e) {}
+})();
+</script>
+"""
+    js = js.replace("__DISABLE_COPY__", "true" if disable_copy else "false")
+    js = js.replace("__DISABLE_TAB__", "true" if disable_tab else "false")
+    components.html(js, height=0)
+
+
 def _app_base_url() -> str:
     """Try to discover the app's base URL (e.g. https://<app>.streamlit.app)."""
     try:
@@ -88,6 +153,8 @@ def _render_quiz_links(owner=None):
             extras.append(f"⏱️ {q['time_limit_minutes']} min")
         if q.get("deadline"):
             extras.append(f"⏰ deadline {q['deadline']}")
+        if q.get("tab_switch_disable"):
+            extras.append("🔒 tab-switch disabled")
         if extras:
             st.caption(" · ".join(extras))
         st.code(_quiz_link(q["id"]), language=None)
@@ -163,6 +230,12 @@ def _render_quiz_editor(user, show_all=False):
             )
         new_deadline_str = f"{d_date} {d_time.strftime('%H:%M')}"
 
+    new_tab_switch_disable = st.checkbox(
+        "Tabswitch Disable (stop students switching tabs)",
+        value=bool(quiz.get("tab_switch_disable")),
+        key=f"edit_tab_disable_{quiz['id']}",
+    )
+
     to_remove = st.multiselect(
         "Remove sections (optional)", list(sections.keys()), key=f"edit_remove_{quiz['id']}"
     )
@@ -206,6 +279,7 @@ def _render_quiz_editor(user, show_all=False):
             data=data,
             time_limit_minutes=new_time_limit,
             deadline=new_deadline_str,
+            tab_switch_disable=new_tab_switch_disable,
         )
         st.success("Quiz updated ✅")
         st.rerun()
@@ -368,6 +442,11 @@ def _render_generator(user):
             d_time = st.time_input("Deadline time", key="gen_deadline_time")
         deadline_str = f"{d_date} {d_time.strftime('%H:%M')}"
 
+    tab_switch_disable = st.checkbox(
+        "Tabswitch Disable (stop students switching tabs)",
+        key="gen_tab_switch_disable",
+    )
+
     if st.button("Generate & save quiz ✨", type="primary"):
         if not selected_sections:
             st.warning("Pick at least one section.")
@@ -382,6 +461,7 @@ def _render_generator(user):
                     quiz,
                     time_limit_minutes=time_limit_minutes,
                     deadline=deadline_str,
+                    tab_switch_disable=tab_switch_disable,
                 )
                 st.success(
                     f"Saved quiz **#{quiz_id} – {title}** ({quiz['level']}). "
@@ -580,13 +660,21 @@ def render_student_page(user):
         quiz = None
 
     if quiz is None:
+        _set_quiz_guards(False, False)
         st.info(
             "Please open the quiz link your instructor shared with you. "
             "If you don't have a link, ask your instructor."
         )
     else:
+        _set_quiz_guards(True, bool(quiz.get("tab_switch_disable")))
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
+        if quiz.get("tab_switch_disable"):
+            st.warning(
+                "🔒 Tab switching is disabled for this quiz, and copying text is blocked."
+            )
+        else:
+            st.caption("🔒 Copying text is disabled for this quiz.")
 
         # --- Timer (starts the first time the student opens the quiz) ---
         time_limit = quiz.get("time_limit_minutes") or 0
@@ -740,11 +828,15 @@ def render_student_page(user):
 
 # --- Router -------------------------------------------------------------------
 if "user" not in st.session_state:
+    _set_quiz_guards(False, False)
     render_login()
     st.stop()
 
 current_user = st.session_state["user"]
 render_sidebar(current_user)
+
+if current_user["role"] != "student":
+    _set_quiz_guards(False, False)
 
 if current_user["role"] == "admin":
     render_admin_page(current_user)

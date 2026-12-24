@@ -61,6 +61,7 @@ def init_db() -> None:
                 data TEXT,
                 time_limit_minutes INTEGER,
                 deadline TEXT,
+                tab_switch_disable INTEGER,
                 created_at TEXT
             )
             """
@@ -84,6 +85,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE quizzes ADD COLUMN time_limit_minutes INTEGER")
         if "deadline" not in existing:
             conn.execute("ALTER TABLE quizzes ADD COLUMN deadline TEXT")
+        if "tab_switch_disable" not in existing:
+            conn.execute("ALTER TABLE quizzes ADD COLUMN tab_switch_disable INTEGER")
         conn.commit()
 
 
@@ -275,11 +278,12 @@ def save_quiz(
     data: dict,
     time_limit_minutes=None,
     deadline=None,
+    tab_switch_disable=False,
 ) -> int:
     with _connect() as conn:
         cur = conn.execute(
-            "INSERT INTO quizzes (title, owner, level, data, time_limit_minutes, deadline, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO quizzes (title, owner, level, data, time_limit_minutes, deadline, tab_switch_disable, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 title.strip() or "Untitled quiz",
                 owner,
@@ -287,6 +291,7 @@ def save_quiz(
                 json.dumps(data),
                 int(time_limit_minutes) if time_limit_minutes else None,
                 deadline or None,
+                1 if tab_switch_disable else 0,
                 _now(),
             ),
         )
@@ -297,7 +302,7 @@ def save_quiz(
 def list_quizzes():
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, title, owner, level, time_limit_minutes, deadline, created_at "
+            "SELECT id, title, owner, level, time_limit_minutes, deadline, tab_switch_disable, created_at "
             "FROM quizzes ORDER BY id DESC"
         ).fetchall()
     return [dict(r) for r in rows]
@@ -316,6 +321,7 @@ def get_quiz(quiz_id: int):
         "data": json.loads(row["data"]),
         "time_limit_minutes": row["time_limit_minutes"],
         "deadline": row["deadline"],
+        "tab_switch_disable": bool(row["tab_switch_disable"]),
         "created_at": row["created_at"],
     }
 
@@ -337,8 +343,9 @@ def update_quiz(
     data=None,
     time_limit_minutes=_UNSET,
     deadline=_UNSET,
+    tab_switch_disable=_UNSET,
 ) -> None:
-    """Update any of a quiz's title, level, content, timer or deadline."""
+    """Update any of a quiz's title, level, content, timer, deadline or guard."""
     fields = []
     params = []
     if title is not None:
@@ -356,6 +363,9 @@ def update_quiz(
     if deadline is not _UNSET:
         fields.append("deadline = ?")
         params.append(deadline or None)
+    if tab_switch_disable is not _UNSET:
+        fields.append("tab_switch_disable = ?")
+        params.append(1 if tab_switch_disable else 0)
     if not fields:
         return
     params.append(quiz_id)
