@@ -1,4 +1,5 @@
 import os
+import random
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -840,6 +841,11 @@ def render_student_page(user):
 
         from quiz_generator import grade_writing
 
+        # Deterministic per-student shuffle so each student sees a different
+        # order (and stays stable across reruns for the same student).
+        rng_seed = f"{quiz['id']}:{user['username']}"
+        display_numbers = {}
+
         data = quiz["data"]
         mcq_answers = {}
         writing_answers = {}
@@ -849,13 +855,21 @@ def render_student_page(user):
                 st.markdown(f"#### {section}")
                 if sdata.get("passage"):
                     st.info(sdata["passage"])
-                for i, q in enumerate(sdata.get("questions", [])):
-                    st.markdown(f"**Q{i + 1}. {q['question']}**")
-                    mcq_answers[f"{section}:{i}"] = st.radio(
+                qs = sdata.get("questions", [])
+                order = list(range(len(qs)))
+                random.Random(f"{rng_seed}:{section}").shuffle(order)
+                for display_no, idx in enumerate(order, start=1):
+                    q = qs[idx]
+                    display_numbers[(section, idx)] = display_no
+                    opt_order = list(range(len(q["options"])))
+                    random.Random(f"{rng_seed}:{section}:{idx}").shuffle(opt_order)
+                    shuffled_options = [q["options"][k] for k in opt_order]
+                    st.markdown(f"**Q{display_no}. {q['question']}**")
+                    mcq_answers[f"{section}:{idx}"] = st.radio(
                         "Choose one:",
-                        q["options"],
+                        shuffled_options,
                         index=None,
-                        key=f"ans_{quiz['id']}_{section}_{i}",
+                        key=f"ans_{quiz['id']}_{section}_{idx}",
                         label_visibility="collapsed",
                     )
                 for i, prompt in enumerate(sdata.get("prompts", [])):
@@ -935,7 +949,8 @@ def render_student_page(user):
 
             st.markdown("### Review your answers (correct answers revealed)")
             for section, i, q, chosen_text, is_correct in mcq_feedback:
-                st.markdown(f"**{section} · Q{i + 1}. {q['question']}**")
+                disp = display_numbers.get((section, i), i + 1)
+                st.markdown(f"**{section} · Q{disp}. {q['question']}**")
                 if chosen_text is None:
                     st.error("You did not answer this question.")
                 elif is_correct:
