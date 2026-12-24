@@ -421,6 +421,195 @@ def _render_quiz_editor(user, show_all=False):
         st.rerun()
 
 
+# --- Question bank (upload your own questions) -------------------------------
+def _student_section_questions(quiz, username, section, sdata):
+    """Return the questions a student should see for a section.
+
+    If the section is a question bank (has questions_per_student), pick a
+    deterministic random subset for this student so everyone gets different
+    questions at the same level.
+    """
+    qs = sdata.get("questions", [])
+    per = sdata.get("questions_per_student")
+    if isinstance(per, int) and 0 < per < len(qs):
+        rng = random.Random(f"{quiz['id']}:{username}:{section}:pick")
+        return rng.sample(qs, per)
+    return qs
+
+
+def _correct_to_index(value, options):
+    """Convert a CSV 'correct' value (letter, 1-based number, or text) to index."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    if v.lower() in ("a", "b", "c", "d"):
+        return "abcd".index(v.lower())
+    if v in options:
+        return options.index(v)
+    if v.isdigit():
+        n = int(v)
+        if 1 <= n <= len(options):
+            return n - 1
+        if 0 <= n < len(options):
+            return n
+    return None
+
+
+def _parse_question_bank_csv(file_bytes, default_section=None, level=None):
+    """Parse a CSV of questions into {section: [question dicts]}.
+
+    Returns (sections_dict, valid_count, skipped_count).
+    """
+    import csv
+    import io
+
+    text = file_bytes.decode("utf-8-sig", errors="ignore")
+    reader = csv.DictReader(io.StringIO(text))
+    sections = {}
+    valid = 0
+    skipped = 0
+    for row in reader:
+        clean = {}
+        for k, v in row.items():
+            if k is None:
+                continue
+            clean[k.strip().lower()] = (v or "").strip()
+        question = clean.get("question", "")
+        options = [clean.get(f"option_{x}", "") for x in ("a", "b", "c", "d")]
+        correct_idx = _correct_to_index(clean.get("correct", ""), options)
+        row_level = clean.get("level", "").upper()
+        if not question or any(not o for o in options) or correct_idx is None:
+            skipped += 1
+            continue
+        if level and row_level and row_level != level:
+            skipped += 1
+            continue
+        section_raw = clean.get("section") or default_section or "Vocabulary"
+        matched = next(
+            (s for s in SECTIONS if s.lower() == section_raw.strip().lower()),
+            section_raw.strip(),
+        )
+        sections.setdefault(matched, []).append(
+            {
+                "question": question,
+                "options": options,
+                "correct_index": correct_idx,
+                "explanation": clean.get("explanation", ""),
+            }
+        )
+        valid += 1
+    return sections, valid, skipped
+
+
+def _render_question_bank(user):
+    """Instructor/admin UI to build a quiz from an uploaded question bank."""
+    st.markdown(
+        "Upload your own **question bank** (CSV). Each student gets a different "
+        "random subset of the questions, all at the same level."
+    )
+    st.caption(
+        "CSV header columns: `question, option_a, option_b, option_c, option_d, correct, "
+        "explanation, section, level`. `correct` = letter (a-d), number 1-4, or the exact "
+        "correct option text. `section` and `level` are optional."
+    )
+    uploaded = st.file_uploader("Question bank CSV", type=["csv"], key="bank_csv")
+    title = st.text_input("Quiz title", key="bank_title")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        level = st.selectbox("Level", LEVELS, index=2, key="bank_level")
+    with c2:
+        per_student = st.number_input(
+            "Questions per student",
+            min_value=1,
+            max_value=500,
+            value=10,
+            step=1,
+            key="bank_per_student",
+        )
+    with c3:
+        default_section = st.selectbox(
+            "Section for rows without 'section'",
+            SECTIONS,
+            index=0,
+            key="bank_default_section",
+        )
+
+    tl_col1, tl_col2 = st.columns(2)
+    with tl_col1:
+        time_limit_minutes = st.number_input(
+            "Time limit in minutes (0 = no limit)",
+            min_value=0,
+            max_value=240,
+            value=0,
+            step=1,
+            key="bank_time_limit",
+        )
+    with tl_col2:
+        has_deadline = st.checkbox("Set a deadline", key="bank_has_deadline")
+    deadline_str = None
+    if has_deadline:
+        d1, d2 = st.columns(2)
+        with d1:
+            d_date = st.date_input("Deadline date", key="bank_deadline_date")
+        with d2:
+            d_time = st.time_input("Deadline time", key="bank_deadline_time")
+        deadline_str = f"{d_date} {d_time.strftime('%H:%M')}"
+    tab_switch_disable = st.checkbox(
+        "Tabswitch Disable (stop students switching tabs)", key="bank_tab_switch"
+    )
+
+    if uploaded is None:
+        return
+
+    sections, valid, skipped = _parse_question_bank_csv(
+        uploaded.getvalue(), default_section=default_section, level=level
+    )
+    if not sections:
+        st.error("No usable questions found. Check the CSV columns and values.")
+        return
+
+    summary = ", ".join(f"{k} ({len(v)})" for k, v in sections.items())
+    st.success(
+        f"Parsed **{valid}** question(s) — {summary}"
+        + (f" · skipped {skipped} row(s)" if skipped else "")
+    )
+    small = [k for k, v in sections.items() if per_student > len(v)]
+    if small:
+        st.caption(
+            "Questions per student is larger than the bank for: "
+            + ", ".join(small)
+            + " (students will get all questions in those sections)."
+        )
+
+    if st.button("Create quiz from bank", type="primary"):
+        if not title.strip():
+            st.warning("Please enter a quiz title.")
+            return
+        ordered = sorted(
+            sections.items(),
+            key=lambda kv: SECTIONS.index(kv[0]) if kv[0] in SECTIONS else 99,
+        )
+        sections_out = {}
+        for section, qlist in ordered:
+            sections_out[section] = {
+                "passage": "",
+                "questions": qlist,
+                "questions_per_student": int(per_student),
+            }
+        data = {"sections": sections_out}
+        quiz_id = auth.save_quiz(
+            title,
+            user["username"],
+            level,
+            data,
+            time_limit_minutes=time_limit_minutes,
+            deadline=deadline_str,
+            tab_switch_disable=tab_switch_disable,
+        )
+        st.success(f"Created quiz **#{quiz_id} – {title}** with {valid} bank question(s).")
+
+
 # --- Login --------------------------------------------------------------------
 def render_login():
     st.title("📄 AI English Quiz Generator")
@@ -631,8 +820,8 @@ def _render_quiz_preview(quiz):
 # --- Admin page ---------------------------------------------------------------
 def render_admin_page(user):
     st.title("🛠️ Admin panel")
-    tab_instructor, tab_users, tab_generator, tab_edit = st.tabs(
-        ["Create instructor", "Manage users", "Create quiz", "Edit quiz"]
+    tab_instructor, tab_users, tab_generator, tab_bank, tab_edit = st.tabs(
+        ["Create instructor", "Manage users", "Create quiz", "Question bank", "Edit quiz"]
     )
 
     with tab_instructor:
@@ -690,6 +879,9 @@ def render_admin_page(user):
         st.divider()
         _render_quiz_links()
 
+    with tab_bank:
+        _render_question_bank(user)
+
     with tab_edit:
         _render_quiz_editor(user, show_all=True)
 
@@ -697,8 +889,8 @@ def render_admin_page(user):
 # --- Instructor page ----------------------------------------------------------
 def render_instructor_page(user):
     st.title("👩‍🏫 Instructor panel")
-    tab_students, tab_quiz, tab_edit, tab_results = st.tabs(
-        ["Student accounts", "Create quiz", "Edit quiz", "Results"]
+    tab_students, tab_quiz, tab_bank, tab_edit, tab_results = st.tabs(
+        ["Student accounts", "Create quiz", "Question bank", "Edit quiz", "Results"]
     )
 
     with tab_students:
@@ -752,6 +944,9 @@ def render_instructor_page(user):
         _render_generator(user)
         st.divider()
         _render_quiz_links(user["username"])
+
+    with tab_bank:
+        _render_question_bank(user)
 
     with tab_edit:
         _render_quiz_editor(user)
@@ -855,7 +1050,7 @@ def render_student_page(user):
                 st.markdown(f"#### {section}")
                 if sdata.get("passage"):
                     st.info(sdata["passage"])
-                qs = sdata.get("questions", [])
+                qs = _student_section_questions(quiz, user["username"], section, sdata)
                 order = list(range(len(qs)))
                 random.Random(f"{rng_seed}:{section}").shuffle(order)
                 for display_no, idx in enumerate(order, start=1):
@@ -898,7 +1093,8 @@ def render_student_page(user):
             mcq_score = 0
             mcq_feedback = []
             for section, sdata in data["sections"].items():
-                for i, q in enumerate(sdata.get("questions", [])):
+                qs = _student_section_questions(quiz, user["username"], section, sdata)
+                for i, q in enumerate(qs):
                     mcq_total += 1
                     chosen_text = mcq_answers.get(f"{section}:{i}")
                     is_correct = chosen_text == q["options"][q["correct_index"]]
