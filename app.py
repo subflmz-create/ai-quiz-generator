@@ -458,6 +458,12 @@ def render_admin_page(user):
         if others:
             st.markdown("**Delete an account**")
             target = st.selectbox("Account", others)
+            owned = auth.count_quizzes_owned_by(target)
+            if owned:
+                st.warning(
+                    f"⚠️ Deleting '{target}' will also delete the **{owned}** quiz(zes) "
+                    "they created and all student results for those quizzes."
+                )
             if st.button("Delete account"):
                 auth.delete_user(target)
                 st.success(f"Deleted '{target}'.")

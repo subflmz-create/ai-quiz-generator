@@ -167,10 +167,34 @@ def list_users(role: str = None, created_by: str = None):
 
 
 def delete_user(username: str) -> None:
+    """Delete a user.
+
+    Deleting an instructor/admin also deletes the quizzes they own (and all
+    attempts on those quizzes). Deleting a student also deletes their attempts.
+    """
     username = (username or "").strip().lower()
     with _connect() as conn:
+        quiz_ids = [
+            row["id"]
+            for row in conn.execute(
+                "SELECT id FROM quizzes WHERE owner = ?", (username,)
+            ).fetchall()
+        ]
+        for quiz_id in quiz_ids:
+            conn.execute("DELETE FROM attempts WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quizzes WHERE owner = ?", (username,))
+        conn.execute("DELETE FROM attempts WHERE student = ?", (username,))
         conn.execute("DELETE FROM users WHERE username = ?", (username,))
         conn.commit()
+
+
+def count_quizzes_owned_by(username: str) -> int:
+    username = (username or "").strip().lower()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM quizzes WHERE owner = ?", (username,)
+        ).fetchone()
+    return row["n"]
 
 
 def set_password(username: str, new_password: str) -> None:
