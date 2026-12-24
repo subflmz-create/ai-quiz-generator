@@ -284,7 +284,7 @@ def _render_quiz_links(owner=None):
     st.markdown("**Shareable quiz links** (copy and send to students):")
     for q in quizzes:
         st.markdown(f"**#{q['id']} — {q['title']}** ({q['level']})")
-        extras = []
+        extras = ["🟢 enabled" if q.get("enabled", True) else "🔴 disabled"]
         if q.get("time_limit_minutes"):
             extras.append(f"⏱️ {q['time_limit_minutes']} min")
         if q.get("deadline"):
@@ -371,6 +371,11 @@ def _render_quiz_editor(user, show_all=False):
         value=bool(quiz.get("tab_switch_disable")),
         key=f"edit_tab_disable_{quiz['id']}",
     )
+    new_enabled = st.checkbox(
+        "Quiz enabled for students",
+        value=bool(quiz.get("enabled", True)),
+        key=f"edit_enabled_{quiz['id']}",
+    )
 
     to_remove = st.multiselect(
         "Remove sections (optional)", list(sections.keys()), key=f"edit_remove_{quiz['id']}"
@@ -416,6 +421,7 @@ def _render_quiz_editor(user, show_all=False):
             time_limit_minutes=new_time_limit,
             deadline=new_deadline_str,
             tab_switch_disable=new_tab_switch_disable,
+            enabled=new_enabled,
         )
         st.success("Quiz updated ✅")
         st.rerun()
@@ -501,6 +507,24 @@ def _parse_question_bank_csv(file_bytes, default_section=None, level=None):
     return sections, valid, skipped
 
 
+def _bank_sections_from_questions(questions, default_section="Vocabulary"):
+    """Group extracted question dicts into sections for a question bank."""
+    sections = {}
+    for q in questions:
+        raw = str(q.get("section") or default_section).strip()
+        matched = next(
+            (s for s in SECTIONS if s.lower() == raw.lower()), default_section
+        )
+        item = {
+            "question": q["question"],
+            "options": q["options"],
+            "correct_index": q["correct_index"],
+            "explanation": q.get("explanation", ""),
+        }
+        sections.setdefault(matched, []).append(item)
+    return sections
+
+
 def _render_question_bank_preview(sections):
     """Render every uploaded bank question (with answers) for the instructor."""
     total = sum(len(v) for v in sections.values())
@@ -520,15 +544,18 @@ def _render_question_bank_preview(sections):
 def _render_question_bank(user):
     """Instructor/admin UI to build a quiz from an uploaded question bank."""
     st.markdown(
-        "Upload your own **question bank** (CSV). Each student gets a different "
+        "Upload your own **question bank** as a CSV or a PDF. Each student gets a different "
         "random subset of the questions, all at the same level."
     )
     st.caption(
-        "CSV header columns: `question, option_a, option_b, option_c, option_d, correct, "
-        "explanation, section, level`. `correct` = letter (a-d), number 1-4, or the exact "
-        "correct option text. `section` and `level` are optional."
+        "**CSV** columns: `question, option_a, option_b, option_c, option_d, correct, "
+        "explanation, section, level` (`correct` = letter a-d, number 1-4, or the exact "
+        "correct option text; `section`/`level` optional). "
+        "**PDF**: the questions are extracted with AI, then shown below for you to check."
     )
-    uploaded = st.file_uploader("Question bank CSV", type=["csv"], key="bank_csv")
+    uploaded = st.file_uploader(
+        "Question bank (CSV or PDF)", type=["csv", "pdf"], key="bank_file"
+    )
     title = st.text_input("Quiz title", key="bank_title")
 
     c1, c2, c3 = st.columns(3)
@@ -576,15 +603,61 @@ def _render_question_bank(user):
     )
 
     if uploaded is None:
+        st.session_state.pop("bank_sections", None)
+        st.session_state.pop("bank_file_key", None)
         return
 
-    sections, valid, skipped = _parse_question_bank_csv(
-        uploaded.getvalue(), default_section=default_section, level=level
-    )
+    file_key = f"{uploaded.name}:{uploaded.size}:{level}:{default_section}"
+    if st.session_state.get("bank_file_key") != file_key:
+        st.session_state["bank_file_key"] = file_key
+        st.session_state.pop("bank_sections", None)
+        st.session_state.pop("bank_counts", None)
+
+    is_pdf = uploaded.name.lower().endswith(".pdf")
+
+    if is_pdf:
+        from utils import extract_text_from_pdf
+
+        with st.spinner("Reading the PDF..."):
+            pdf_text, page_count = extract_text_from_pdf(uploaded.getvalue())
+        if not pdf_text.strip():
+            st.warning(
+                "No text could be read from this PDF. It may be a scanned image instead of real text."
+            )
+            return
+        st.info(f"PDF loaded — {page_count} page(s), {len(pdf_text):,} characters.")
+        if st.button("Extract questions from PDF with AI ✨"):
+            with st.spinner("Asking DeepSeek to extract the questions..."):
+                try:
+                    from quiz_generator import extract_questions_from_text
+
+                    found = extract_questions_from_text(pdf_text, level=level)
+                    bank = _bank_sections_from_questions(found, default_section)
+                    st.session_state["bank_sections"] = bank
+                    st.session_state["bank_counts"] = (len(found), 0)
+                except Exception as exc:
+                    st.error(f"Could not extract questions: {exc}")
+    else:
+        if "bank_sections" not in st.session_state:
+            csv_sections, csv_valid, csv_skipped = _parse_question_bank_csv(
+                uploaded.getvalue(), default_section=default_section, level=level
+            )
+            st.session_state["bank_sections"] = csv_sections
+            st.session_state["bank_counts"] = (csv_valid, csv_skipped)
+
+    sections = st.session_state.get("bank_sections")
     if not sections:
-        st.error("No usable questions found. Check the CSV columns and values.")
+        if is_pdf:
+            st.caption(
+                "Click **Extract questions from PDF with AI** to turn the PDF into questions."
+            )
+        else:
+            st.error("No usable questions found. Check the CSV columns and values.")
         return
 
+    valid, skipped = st.session_state.get(
+        "bank_counts", (sum(len(v) for v in sections.values()), 0)
+    )
     summary = ", ".join(f"{k} ({len(v)})" for k, v in sections.items())
     st.success(
         f"Parsed **{valid}** question(s) — {summary}"
@@ -1019,6 +1092,11 @@ def render_student_page(user):
         st.error(f"⏰ This quiz is closed. The deadline was **{quiz['deadline']}**.")
         quiz = None
 
+    # Block access if the instructor has disabled the quiz.
+    if quiz is not None and not quiz.get("enabled", True):
+        st.error("🔴 This quiz is currently disabled by your instructor.")
+        quiz = None
+
     if quiz is None:
         _set_quiz_guards(False, False)
         st.info(
@@ -1026,6 +1104,23 @@ def render_student_page(user):
             "If you don't have a link, ask your instructor."
         )
     else:
+        already = auth.list_attempts(quiz_id=quiz["id"], student=user["username"])
+        if already:
+            _set_quiz_guards(False, False)
+            st.markdown(f"### {quiz['title']}")
+            st.info("✅ You have already submitted this quiz. It is now closed for you.")
+            st.dataframe(
+                [
+                    {
+                        "quiz": a["quiz_title"],
+                        "score": f"{a['score']}/{a['total']}",
+                        "when": a["created_at"],
+                    }
+                    for a in already
+                ],
+                use_container_width=True,
+            )
+            return
         _set_quiz_guards(True, bool(quiz.get("tab_switch_disable")), quiz["id"])
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")

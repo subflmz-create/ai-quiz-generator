@@ -76,14 +76,15 @@ def _parse_questions(data: dict) -> list:
             and isinstance(correct, int)
             and 0 <= correct < 4
         ):
-            valid.append(
-                {
-                    "question": q["question"],
-                    "options": [str(o) for o in options],
-                    "correct_index": correct,
-                    "explanation": q.get("explanation", ""),
-                }
-            )
+            item = {
+                "question": q["question"],
+                "options": [str(o) for o in options],
+                "correct_index": correct,
+                "explanation": q.get("explanation", ""),
+            }
+            if isinstance(q.get("section"), str) and q["section"].strip():
+                item["section"] = q["section"].strip()
+            valid.append(item)
     return valid
 
 
@@ -316,3 +317,57 @@ def generate_section(
     context = quiz_to_context(quiz).strip() or "General English lesson material."
     client = _get_client()
     return _generate_section(client, section, context, level, num_questions)
+
+
+def _chunk_text(text: str, size: int = 6000) -> list:
+    """Split text into paragraphs-based chunks of roughly `size` characters."""
+    blocks = text.split("\n\n")
+    chunks = []
+    cur = ""
+    for block in blocks:
+        if len(cur) + len(block) + 2 > size and cur:
+            chunks.append(cur)
+            cur = block
+        else:
+            cur = (cur + "\n\n" + block) if cur else block
+    if cur:
+        chunks.append(cur)
+    return chunks or [text[:size]]
+
+
+def extract_questions_from_text(text: str, level: str = "B1") -> list:
+    """Extract multiple-choice questions from raw text (e.g. a question-bank PDF).
+
+    Uses DeepSeek and processes the text in chunks. Returns a list of question
+    dicts: {question, options[4], correct_index, explanation, section?}.
+    """
+    if not text.strip():
+        return []
+    if level not in LEVELS:
+        level = "B1"
+    client = _get_client()
+    system_prompt = (
+        "You extract multiple-choice questions from study text. A correct answer may "
+        "be marked with a symbol or an answer key. Always reply with valid JSON only."
+    )
+    questions = []
+    for chunk in _chunk_text(text, 6000):
+        user_prompt = f"""
+Extract all multiple-choice questions found in the text below.
+Target CEFR level: {level}.
+Return JSON in exactly this shape:
+{{"questions": [{{"question": "...", "options": ["...", "...", "...", "..."], "correct_index": 0, "explanation": "...", "section": "Vocabulary"}}]}}
+Rules:
+- If a question has fewer than 4 options, add plausible wrong options.
+- If the correct answer is not marked, choose the most likely correct answer.
+- "section" should be one of Vocabulary, Grammar, Reading, Writing if it is clear, else omit.
+- Only include real questions that appear in the text.
+
+Text:
+\"\"\"
+{chunk}
+\"\"\"
+"""
+        data = _chat_json(client, system_prompt, user_prompt)
+        questions.extend(_parse_questions(data))
+    return questions
