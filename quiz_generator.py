@@ -123,10 +123,12 @@ def _generate_section(
         if level == "C1":
             task = (
                 "Write a full-length C1 reading text in the form of an essay or an article "
-                "(roughly 250-350 words, with a clear introduction, body paragraphs and conclusion). "
+                "(roughly 250-350 words). Start with a short title, then write 3-5 separate "
+                "paragraphs (introduction, body paragraphs, conclusion) with a BLANK LINE "
+                "between each paragraph. Never return the text as one single block. "
                 "Then write comprehension questions that cover the main idea, key details, "
                 "inference, vocabulary in context, and the writer's tone/attitude. "
-                'Put the whole text in the "passage" key.'
+                'Put the whole text (title + paragraphs) in the "passage" key.'
             )
         else:
             task = (

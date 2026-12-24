@@ -50,6 +50,13 @@ def _parse_deadline(text):
     return None
 
 
+def _format_reading_passage(text):
+    """Turn a reading passage into separate Markdown paragraphs (one per line)."""
+    lines = [ln.strip() for ln in str(text or "").replace("\r\n", "\n").split("\n")]
+    lines = [ln for ln in lines if ln]
+    return "\n\n".join(lines)
+
+
 def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
     """Inject browser-side guards (block copy, detect tab switches/fullscreen exit).
 
@@ -906,7 +913,7 @@ def _render_quiz_preview(quiz):
     for section, data in quiz["sections"].items():
         st.markdown(f"### {section}")
         if data.get("passage"):
-            st.write(data["passage"])
+            st.write(_format_reading_passage(data["passage"]))
         for i, q in enumerate(data.get("questions", []), start=1):
             st.markdown(f"**Q{i}. {q['question']}**")
             for j, option in enumerate(q["options"]):
@@ -1175,7 +1182,7 @@ def render_student_page(user):
             for section, sdata in data["sections"].items():
                 st.markdown(f"#### {section}")
                 if sdata.get("passage"):
-                    st.info(sdata["passage"])
+                    st.info(_format_reading_passage(sdata["passage"]))
                 qs = _student_section_questions(quiz, user["username"], section, sdata)
                 order = list(range(len(qs)))
                 random.Random(f"{rng_seed}:{section}").shuffle(order)
