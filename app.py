@@ -819,6 +819,8 @@ def _render_generator(user):
     level = st.selectbox(
         "Level", LEVELS, index=LEVELS.index(default_level), key=f"gen_level_{version}"
     )
+    if level == "C1":
+        st.caption("C1 Reading passages will be full-length essays or articles.")
 
     selected_sections = []
     cols = st.columns(len(SECTIONS))

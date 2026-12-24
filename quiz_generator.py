@@ -120,10 +120,19 @@ def _generate_section(
     if section == "Writing":
         return _generate_writing(client, text, level)
     if section == "Reading":
-        task = (
-            "Write a short reading passage (3-6 sentences) at the target CEFR level, "
-            'then write comprehension questions about it. Put the passage in a "passage" key.'
-        )
+        if level == "C1":
+            task = (
+                "Write a full-length C1 reading text in the form of an essay or an article "
+                "(roughly 250-350 words, with a clear introduction, body paragraphs and conclusion). "
+                "Then write comprehension questions that cover the main idea, key details, "
+                "inference, vocabulary in context, and the writer's tone/attitude. "
+                'Put the whole text in the "passage" key.'
+            )
+        else:
+            task = (
+                "Write a short reading passage (3-6 sentences) at the target CEFR level, "
+                'then write comprehension questions about it. Put the passage in a "passage" key.'
+            )
     elif section == "Vocabulary":
         task = (
             "Write vocabulary questions about words/phrases that appear in the text "
