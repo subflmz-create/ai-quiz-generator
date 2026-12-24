@@ -50,11 +50,11 @@ def _parse_deadline(text):
 
 
 def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
-    """Inject browser-side guards (block copy / detect tab switching).
+    """Inject browser-side guards (block copy, detect tab switches/fullscreen exit).
 
     Runs JS inside a zero-height components iframe that reaches into the parent
-    Streamlit document (same-origin) to block copying and detect tab switches.
-    If a student switches tabs more than 2 times, the quiz is auto-submitted.
+    Streamlit document (same-origin) to block copying, detect tab switching and
+    fullscreen exit. After more than 2 violations the quiz is auto-submitted.
     """
     import streamlit.components.v1 as components
 
@@ -72,8 +72,11 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
       win.__quizGuardQuizId = QUIZ_ID;
       win.__quizTabSwitchCount = 0;
       win.__quizAutoSubmitted = false;
+      win.__quizLastViolationAt = 0;
+      win.__quizWasFullscreen = false;
     }
 
+    // --- Copy / selection blocking ---
     var blockEvents = ['copy','cut','contextmenu','selectstart','dragstart'];
     if (win.__quizCopyHandler) {
       blockEvents.forEach(function(ev) { doc.removeEventListener(ev, win.__quizCopyHandler, true); });
@@ -88,10 +91,26 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
       doc.body.style.webkitUserSelect = 'auto';
     }
 
+    // --- Remove old handlers ---
     if (win.__quizTabHandler) {
       doc.removeEventListener('visibilitychange', win.__quizTabHandler);
       win.__quizTabHandler = null;
     }
+    if (win.__quizFsHandler) {
+      doc.removeEventListener('fullscreenchange', win.__quizFsHandler);
+      doc.removeEventListener('webkitfullscreenchange', win.__quizFsHandler);
+      win.__quizFsHandler = null;
+    }
+    if (win.__quizFsBtnRef && win.__quizFsBtnClick) {
+      try { win.__quizFsBtnRef.removeEventListener('click', win.__quizFsBtnClick); } catch (e) {}
+      win.__quizFsBtnRef = null;
+      win.__quizFsBtnClick = null;
+    }
+    if (win.__quizAutoSubmitTimer) {
+      clearTimeout(win.__quizAutoSubmitTimer);
+      win.__quizAutoSubmitTimer = null;
+    }
+
     var warn = doc.getElementById('quiz-tab-warning');
     function findSubmitButton() {
       var buttons = doc.querySelectorAll('button');
@@ -101,35 +120,80 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
       }
       return null;
     }
-    if (DISABLE_TAB) {
-      if (!warn) {
+    function showBanner(text) {
+      var w = doc.getElementById('quiz-tab-warning');
+      if (w) { w.textContent = text; w.style.display = 'block'; }
+    }
+    function recordViolation() {
+      var now = Date.now();
+      if (now - (win.__quizLastViolationAt || 0) < 1200) { return; }
+      win.__quizLastViolationAt = now;
+      win.__quizTabSwitchCount = (win.__quizTabSwitchCount || 0) + 1;
+      try { win.sessionStorage.setItem('quiz_tab_switches', win.__quizTabSwitchCount); } catch (e) {}
+    }
+    function onReturn() {
+      if (doc.hidden) { return; }
+      if (win.__quizTabSwitchCount > 2 && !win.__quizAutoSubmitted) {
+        win.__quizAutoSubmitted = true;
+        showBanner('Too many tab switches - your quiz is being submitted automatically.');
+        var btn = findSubmitButton();
+        if (btn) { win.__quizAutoSubmitTimer = setTimeout(function() { btn.click(); }, 300); }
+      } else if (win.__quizTabSwitchCount > 0) {
+        showBanner('Tab switching is disabled for this quiz. Please stay on this tab.');
+      }
+    }
+    function ensureBanner() {
+      if (!doc.getElementById('quiz-tab-warning')) {
         var el = doc.createElement('div');
         el.id = 'quiz-tab-warning';
         el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#b91c1c;color:#fff;padding:10px;text-align:center;font-family:sans-serif;display:none;';
         el.textContent = 'Tab switching is disabled for this quiz. Please stay on this tab.';
         doc.body.appendChild(el);
       }
+    }
+    function requestFs() {
+      var el = doc.documentElement;
+      try {
+        if (el.requestFullscreen) { el.requestFullscreen(); }
+        else if (el.webkitRequestFullscreen) { el.webkitRequestFullscreen(); }
+      } catch (e) {}
+    }
+
+    if (DISABLE_TAB) {
+      ensureBanner();
+      win.__quizWasFullscreen = !!doc.fullscreenElement;
       win.__quizTabHandler = function() {
-        if (doc.hidden) {
-          win.__quizTabSwitchCount = (win.__quizTabSwitchCount || 0) + 1;
-          try { win.sessionStorage.setItem('quiz_tab_switches', win.__quizTabSwitchCount); } catch (e) {}
-        } else {
-          var w = doc.getElementById('quiz-tab-warning');
-          if (win.__quizTabSwitchCount > 2 && !win.__quizAutoSubmitted) {
-            win.__quizAutoSubmitted = true;
-            if (w) {
-              w.textContent = 'Too many tab switches - your quiz is being submitted automatically.';
-              w.style.display = 'block';
-            }
-            var btn = findSubmitButton();
-            if (btn) { setTimeout(function() { btn.click(); }, 300); }
-          } else if (w) {
-            w.textContent = 'Tab switching is disabled for this quiz. Please stay on this tab.';
-            w.style.display = 'block';
-          }
-        }
+        if (doc.hidden) { recordViolation(); }
+        else { onReturn(); }
+      };
+      win.__quizFsHandler = function() {
+        var isFs = !!(doc.fullscreenElement || doc.webkitFullscreenElement);
+        if (win.__quizWasFullscreen && !isFs) { recordViolation(); }
+        win.__quizWasFullscreen = isFs;
+        if (!doc.hidden) { onReturn(); }
       };
       doc.addEventListener('visibilitychange', win.__quizTabHandler);
+      doc.addEventListener('fullscreenchange', win.__quizFsHandler);
+      doc.addEventListener('webkitfullscreenchange', win.__quizFsHandler);
+
+      // Attach the "Enter Fullscreen" button handler (retry until it exists).
+      var tries = 0;
+      (function attachFsButton() {
+        var buttons = doc.querySelectorAll('button');
+        var target = null;
+        for (var i = 0; i < buttons.length; i++) {
+          var txt = (buttons[i].innerText || buttons[i].textContent || '');
+          if (txt.indexOf('Enter Fullscreen') !== -1) { target = buttons[i]; break; }
+        }
+        if (target) {
+          win.__quizFsBtnRef = target;
+          win.__quizFsBtnClick = requestFs;
+          target.addEventListener('click', requestFs);
+        } else if (tries < 25) {
+          tries += 1;
+          setTimeout(attachFsButton, 300);
+        }
+      })();
     } else if (warn) {
       warn.style.display = 'none';
     }
@@ -700,9 +764,11 @@ def render_student_page(user):
         st.caption(f"Level: {quiz['level']}")
         if quiz.get("tab_switch_disable"):
             st.warning(
-                "🔒 Tab switching is disabled for this quiz. Switching tabs more "
-                "than 2 times will auto-submit your quiz. Copying text is blocked."
+                "🔒 Tab switching is disabled for this quiz. Enter fullscreen before "
+                "starting. Switching tabs or leaving fullscreen more than 2 times "
+                "will auto-submit your quiz. Copying text is blocked."
             )
+            st.button("Enter Fullscreen", key=f"fs_btn_{quiz['id']}")
         else:
             st.caption("🔒 Copying text is disabled for this quiz.")
 
