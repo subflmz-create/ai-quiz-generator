@@ -110,6 +110,10 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
       clearTimeout(win.__quizAutoSubmitTimer);
       win.__quizAutoSubmitTimer = null;
     }
+    if (win.__quizTimerInterval) {
+      clearInterval(win.__quizTimerInterval);
+      win.__quizTimerInterval = null;
+    }
 
     var warn = doc.getElementById('quiz-tab-warning');
     function findSubmitButton() {
@@ -204,6 +208,44 @@ def _set_quiz_guards(disable_copy: bool, disable_tab: bool, quiz_id=None):
     js = js.replace("__DISABLE_COPY__", "true" if disable_copy else "false")
     js = js.replace("__DISABLE_TAB__", "true" if disable_tab else "false")
     js = js.replace("__QUIZ_ID__", str(quiz_id) if quiz_id is not None else "")
+    components.html(js, height=0)
+
+
+def _start_sidebar_clock(start_epoch, limit_seconds):
+    """Run a live countdown clock in the sidebar timer element (updates every 0.5s)."""
+    import streamlit.components.v1 as components
+
+    js = """
+<script>
+(function() {
+  var win = window.parent;
+  var doc = win.document;
+  if (win.__quizTimerInterval) { clearInterval(win.__quizTimerInterval); }
+  var START = __START__;
+  var LIMIT = __LIMIT__;
+  function el() { return doc.getElementById('quiz-timer-clock'); }
+  function fmt(total) {
+    if (total < 0) { total = 0; }
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    var mm = (m < 10 ? '0' : '') + m;
+    var ss = (s < 10 ? '0' : '') + s;
+    return mm + ':' + ss;
+  }
+  function tick() {
+    var e = el();
+    if (!e) { return; }
+    var remaining = Math.max(0, Math.round(START + LIMIT - Date.now() / 1000));
+    e.textContent = fmt(remaining);
+    if (remaining <= 0) { e.style.color = '#ef4444'; }
+  }
+  win.__quizTimerInterval = setInterval(tick, 500);
+  tick();
+})();
+</script>
+"""
+    js = js.replace("__START__", str(float(start_epoch)))
+    js = js.replace("__LIMIT__", str(int(limit_seconds)))
     components.html(js, height=0)
 
 
@@ -778,13 +820,21 @@ def render_student_page(user):
         if time_limit and start_key not in st.session_state:
             st.session_state[start_key] = datetime.now()
         if time_limit:
-            elapsed = (datetime.now() - st.session_state[start_key]).total_seconds()
-            remaining_seconds = max(0, int(time_limit * 60 - elapsed))
-            remaining_minutes = (remaining_seconds + 59) // 60
-            st.info(
-                f"⏱️ Time limit: **{time_limit} min** · "
-                f"Time remaining: **{remaining_minutes} min**"
+            start_time = st.session_state[start_key]
+            remaining_seconds = max(
+                0, int(time_limit * 60 - (datetime.now() - start_time).total_seconds())
             )
+            mm, ss = divmod(remaining_seconds, 60)
+            initial_clock = f"{mm:02d}:{ss:02d}"
+            with st.sidebar:
+                st.markdown("### ⏱️ Timer")
+                st.markdown(
+                    "<div style='font-size:26px;font-weight:700;letter-spacing:1px;'>"
+                    f"<span id='quiz-timer-clock'>{initial_clock}</span></div>"
+                    f"<div style='opacity:.7;'>Time limit: {time_limit} min</div>",
+                    unsafe_allow_html=True,
+                )
+            _start_sidebar_clock(start_time.timestamp(), time_limit * 60)
         if quiz.get("deadline"):
             st.caption(f"⏰ Deadline: {quiz['deadline']}")
 
