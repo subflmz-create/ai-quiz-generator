@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -36,6 +37,18 @@ def _get_api_key() -> str:
     return key
 
 
+def _parse_deadline(text):
+    """Parse a stored deadline string ('YYYY-MM-DD HH:MM') into a datetime."""
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(str(text).strip(), fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def _app_base_url() -> str:
     """Try to discover the app's base URL (e.g. https://<app>.streamlit.app)."""
     try:
@@ -70,6 +83,13 @@ def _render_quiz_links(owner=None):
     st.markdown("**Shareable quiz links** (copy and send to students):")
     for q in quizzes:
         st.markdown(f"**#{q['id']} — {q['title']}** ({q['level']})")
+        extras = []
+        if q.get("time_limit_minutes"):
+            extras.append(f"⏱️ {q['time_limit_minutes']} min")
+        if q.get("deadline"):
+            extras.append(f"⏰ deadline {q['deadline']}")
+        if extras:
+            st.caption(" · ".join(extras))
         st.code(_quiz_link(q["id"]), language=None)
 
 
@@ -103,6 +123,45 @@ def _render_quiz_editor(user, show_all=False):
         index=LEVELS.index(quiz["level"]) if quiz["level"] in LEVELS else 2,
         key=f"edit_level_{quiz['id']}",
     )
+
+    # --- Timer & deadline ---
+    cur_deadline = _parse_deadline(quiz.get("deadline"))
+    edit_tl_col1, edit_tl_col2 = st.columns(2)
+    with edit_tl_col1:
+        new_time_limit = st.number_input(
+            "Time limit in minutes (0 = no limit)",
+            min_value=0,
+            max_value=240,
+            value=int(quiz.get("time_limit_minutes") or 0),
+            step=1,
+            key=f"edit_time_limit_{quiz['id']}",
+        )
+    with edit_tl_col2:
+        has_deadline = st.checkbox(
+            "Set a deadline",
+            value=bool(cur_deadline),
+            key=f"edit_has_deadline_{quiz['id']}",
+        )
+    new_deadline_str = None
+    if has_deadline:
+        d_col1, d_col2 = st.columns(2)
+        with d_col1:
+            d_date = st.date_input(
+                "Deadline date",
+                value=cur_deadline.date() if cur_deadline else datetime.now().date(),
+                key=f"edit_deadline_date_{quiz['id']}",
+            )
+        with d_col2:
+            d_time = st.time_input(
+                "Deadline time",
+                value=(
+                    cur_deadline.time()
+                    if cur_deadline
+                    else datetime.now().time().replace(second=0, microsecond=0)
+                ),
+                key=f"edit_deadline_time_{quiz['id']}",
+            )
+        new_deadline_str = f"{d_date} {d_time.strftime('%H:%M')}"
 
     to_remove = st.multiselect(
         "Remove sections (optional)", list(sections.keys()), key=f"edit_remove_{quiz['id']}"
@@ -140,7 +199,14 @@ def _render_quiz_editor(user, show_all=False):
                 except Exception as exc:
                     st.error(f"Could not generate the {s} section: {exc}")
         data["sections"] = {s: sections[s] for s in SECTIONS if s in sections}
-        auth.update_quiz(quiz["id"], title=new_title, level=new_level, data=data)
+        auth.update_quiz(
+            quiz["id"],
+            title=new_title,
+            level=new_level,
+            data=data,
+            time_limit_minutes=new_time_limit,
+            deadline=new_deadline_str,
+        )
         st.success("Quiz updated ✅")
         st.rerun()
 
@@ -281,6 +347,27 @@ def _render_generator(user):
     )
     title = st.text_input("Quiz title", value=uploaded.name.rsplit(".", 1)[0])
 
+    tl_col1, tl_col2 = st.columns(2)
+    with tl_col1:
+        time_limit_minutes = st.number_input(
+            "Time limit in minutes (0 = no limit)",
+            min_value=0,
+            max_value=240,
+            value=0,
+            step=1,
+            key="gen_time_limit",
+        )
+    with tl_col2:
+        has_deadline = st.checkbox("Set a deadline", key="gen_has_deadline")
+    deadline_str = None
+    if has_deadline:
+        d_col1, d_col2 = st.columns(2)
+        with d_col1:
+            d_date = st.date_input("Deadline date", key="gen_deadline_date")
+        with d_col2:
+            d_time = st.time_input("Deadline time", key="gen_deadline_time")
+        deadline_str = f"{d_date} {d_time.strftime('%H:%M')}"
+
     if st.button("Generate & save quiz ✨", type="primary"):
         if not selected_sections:
             st.warning("Pick at least one section.")
@@ -288,7 +375,14 @@ def _render_generator(user):
         with st.spinner("Asking the AI to write your quiz..."):
             try:
                 quiz = generate_quiz(text, level, selected_sections, questions_per_section)
-                quiz_id = auth.save_quiz(title, user["username"], quiz["level"], quiz)
+                quiz_id = auth.save_quiz(
+                    title,
+                    user["username"],
+                    quiz["level"],
+                    quiz,
+                    time_limit_minutes=time_limit_minutes,
+                    deadline=deadline_str,
+                )
                 st.success(
                     f"Saved quiz **#{quiz_id} – {title}** ({quiz['level']}). "
                     "Students can now take it."
@@ -473,6 +567,12 @@ def render_student_page(user):
         except (TypeError, ValueError):
             quiz = None
 
+    # Block access once the deadline has passed.
+    deadline_dt = _parse_deadline(quiz.get("deadline")) if quiz else None
+    if quiz is not None and deadline_dt and datetime.now() > deadline_dt:
+        st.error(f"⏰ This quiz is closed. The deadline was **{quiz['deadline']}**.")
+        quiz = None
+
     if quiz is None:
         st.info(
             "Please open the quiz link your instructor shared with you. "
@@ -481,6 +581,21 @@ def render_student_page(user):
     else:
         st.markdown(f"### {quiz['title']}")
         st.caption(f"Level: {quiz['level']}")
+
+        # --- Timer (starts the first time the student opens the quiz) ---
+        time_limit = quiz.get("time_limit_minutes") or 0
+        start_key = f"quiz_start_{quiz['id']}"
+        if time_limit and start_key not in st.session_state:
+            st.session_state[start_key] = datetime.now()
+        if time_limit:
+            elapsed = (datetime.now() - st.session_state[start_key]).total_seconds()
+            remaining = max(0, int(time_limit * 60 - elapsed))
+            st.info(
+                f"⏱️ Time limit: **{time_limit} min** · "
+                f"Remaining: ~**{remaining // 60}m {remaining % 60}s**"
+            )
+        if quiz.get("deadline"):
+            st.caption(f"⏰ Deadline: {quiz['deadline']}")
 
         from quiz_generator import grade_writing
 
@@ -512,6 +627,17 @@ def render_student_page(user):
             submitted = st.form_submit_button("Submit answers", type="primary")
 
         if submitted:
+            if time_limit:
+                elapsed = (
+                    datetime.now() - st.session_state[start_key]
+                ).total_seconds()
+                if elapsed > time_limit * 60:
+                    st.error(
+                        "⏱️ Time is up! Your answers were not submitted. "
+                        "Ask your instructor if you need another attempt."
+                    )
+                    return
+
             # --- Multiple-choice grading ---
             mcq_total = 0
             mcq_score = 0
@@ -543,6 +669,7 @@ def render_student_page(user):
                             "answer": answer_text,
                             "grade": grade,
                             "passed": grade["score"] >= pass_mark,
+             
                         }
                     )
 
@@ -555,6 +682,9 @@ def render_student_page(user):
                 score,
                 total,
             )
+            # Reset the timer so a retake starts fresh.
+            if time_limit:
+                st.session_state.pop(start_key, None)
 
             summary = f"Multiple-choice: **{mcq_score}/{mcq_total}**"
             if writing_results:

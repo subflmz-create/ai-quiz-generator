@@ -59,6 +59,8 @@ def init_db() -> None:
                 owner TEXT,
                 level TEXT,
                 data TEXT,
+                time_limit_minutes INTEGER,
+                deadline TEXT,
                 created_at TEXT
             )
             """
@@ -76,6 +78,12 @@ def init_db() -> None:
             )
             """
         )
+        # Migrate older databases that don't have the timer/deadline columns.
+        existing = [row["name"] for row in conn.execute("PRAGMA table_info(quizzes)").fetchall()]
+        if "time_limit_minutes" not in existing:
+            conn.execute("ALTER TABLE quizzes ADD COLUMN time_limit_minutes INTEGER")
+        if "deadline" not in existing:
+            conn.execute("ALTER TABLE quizzes ADD COLUMN deadline TEXT")
         conn.commit()
 
 
@@ -236,11 +244,27 @@ def create_students_from_names(names, created_by=None, default_password=None):
 
 # --- quizzes -----------------------------------------------------------------
 
-def save_quiz(title: str, owner: str, level: str, data: dict) -> int:
+def save_quiz(
+    title: str,
+    owner: str,
+    level: str,
+    data: dict,
+    time_limit_minutes=None,
+    deadline=None,
+) -> int:
     with _connect() as conn:
         cur = conn.execute(
-            "INSERT INTO quizzes (title, owner, level, data, created_at) VALUES (?, ?, ?, ?, ?)",
-            (title.strip() or "Untitled quiz", owner, level, json.dumps(data), _now()),
+            "INSERT INTO quizzes (title, owner, level, data, time_limit_minutes, deadline, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                title.strip() or "Untitled quiz",
+                owner,
+                level,
+                json.dumps(data),
+                int(time_limit_minutes) if time_limit_minutes else None,
+                deadline or None,
+                _now(),
+            ),
         )
         conn.commit()
         return cur.lastrowid
@@ -249,7 +273,8 @@ def save_quiz(title: str, owner: str, level: str, data: dict) -> int:
 def list_quizzes():
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, title, owner, level, created_at FROM quizzes ORDER BY id DESC"
+            "SELECT id, title, owner, level, time_limit_minutes, deadline, created_at "
+            "FROM quizzes ORDER BY id DESC"
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -265,6 +290,8 @@ def get_quiz(quiz_id: int):
         "owner": row["owner"],
         "level": row["level"],
         "data": json.loads(row["data"]),
+        "time_limit_minutes": row["time_limit_minutes"],
+        "deadline": row["deadline"],
         "created_at": row["created_at"],
     }
 
@@ -276,8 +303,18 @@ def delete_quiz(quiz_id: int) -> None:
         conn.commit()
 
 
-def update_quiz(quiz_id: int, title=None, level=None, data=None) -> None:
-    """Update any of a quiz's title, level or content."""
+_UNSET = object()
+
+
+def update_quiz(
+    quiz_id: int,
+    title=None,
+    level=None,
+    data=None,
+    time_limit_minutes=_UNSET,
+    deadline=_UNSET,
+) -> None:
+    """Update any of a quiz's title, level, content, timer or deadline."""
     fields = []
     params = []
     if title is not None:
@@ -289,6 +326,12 @@ def update_quiz(quiz_id: int, title=None, level=None, data=None) -> None:
     if data is not None:
         fields.append("data = ?")
         params.append(json.dumps(data))
+    if time_limit_minutes is not _UNSET:
+        fields.append("time_limit_minutes = ?")
+        params.append(int(time_limit_minutes) if time_limit_minutes else None)
+    if deadline is not _UNSET:
+        fields.append("deadline = ?")
+        params.append(deadline or None)
     if not fields:
         return
     params.append(quiz_id)
